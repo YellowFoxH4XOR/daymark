@@ -1,0 +1,8 @@
+.DS_Store
+.build/
+dist/
+xcuserdata/
+*.dmg
+*.store
+*.store-shm
+*.store-wal
