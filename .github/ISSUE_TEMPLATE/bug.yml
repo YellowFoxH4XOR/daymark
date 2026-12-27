@@ -1,0 +1,37 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include what you expected instead. Screenshots help, but check them for private notes or events.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Turn on Block websites
+        2. Start a focus session
+        3. Open a blocked site in Safari
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Daymark commit
+      description: Run `git rev-parse --short HEAD` in the folder you built from.
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and version
+      description: Only for website blocking problems.
