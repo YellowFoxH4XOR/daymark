@@ -31,10 +31,89 @@ struct TodaySummary: View {
     }
 }
 
+/// A copy of an entry, so an open sheet or dialog never reads one that has been deleted.
+private struct EntryDraft: Identifiable {
+    let id: PersistentIdentifier
+    let isBreak: Bool
+    let title: String
+    let recorded: String
+    var intention: String
+    var category: String
+    var notes: String
+
+    init(_ entry: Interval) {
+        id = entry.id
+        isBreak = entry.isBreak
+        title = entry.title
+        let times = [entry.startedAt, entry.endedAt].compactMap { $0?.formatted(date: .omitted, time: .shortened) }
+        recorded = [entry.endedAt?.formatted(date: .abbreviated, time: .omitted), times.joined(separator: " – "),
+                    durationText(entry.elapsedBeforeRun)].compactMap { $0 }.joined(separator: " · ")
+        intention = entry.intention
+        category = entry.category
+        notes = entry.notes
+    }
+}
+
+private struct EntryEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: EntryDraft
+    let save: (EntryDraft) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(draft.isBreak ? "Edit break" : "Edit focus session").font(.title2.bold())
+                Text(draft.recorded).foregroundStyle(Color.muted).monospacedDigit()
+            }
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Image(systemName: "pencil.line").foregroundStyle(Color.muted).frame(width: 18)
+                    TextField("Title", text: $draft.intention).font(.system(size: 15, weight: .medium))
+                }.frame(height: 47)
+                Divider()
+                HStack(spacing: 10) {
+                    Image(systemName: "tag").foregroundStyle(Color.muted).frame(width: 18)
+                    TextField("Category", text: $draft.category)
+                }.frame(height: 39)
+                Divider()
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "note.text").foregroundStyle(Color.muted).frame(width: 18)
+                    TextField("Session notes", text: $draft.notes, axis: .vertical).lineLimit(4...10)
+                }.padding(.vertical, 11)
+            }
+            .textFieldStyle(.plain).padding(.horizontal, 15)
+            .background(Color.card, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.rule))
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    save(draft)
+                    dismiss()
+                }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24).frame(width: 420)
+        .foregroundStyle(Color.ink).tint(.ember).background(Color.paper)
+    }
+}
+
 struct HistoryPage: View {
+    let store: DayStore
     @Query(filter: #Predicate<Interval> { $0.endedAt != nil }, sort: \Interval.endedAt, order: .reverse)
     private var history: [Interval]
     @State private var search = ""
+    @State private var editing: EntryDraft?
+    @State private var deleting: EntryDraft?
+
+    private func stored(_ draft: EntryDraft) -> Interval? { history.first { $0.id == draft.id } }
+
+    private var editingGone: Bool { editing.map { stored($0) == nil } ?? false }
+
+    @ViewBuilder private func actions(_ item: Interval) -> some View {
+        Button("Edit…", systemImage: "pencil") { editing = EntryDraft(item) }
+        Button("Delete…", systemImage: "trash", role: .destructive) { deleting = EntryDraft(item) }
+    }
 
     var body: some View {
         let entries = search.isEmpty ? history : history.filter { item in
@@ -81,13 +160,34 @@ struct HistoryPage: View {
                                     }
                                     Spacer()
                                     Text(durationText(item.elapsedBeforeRun)).fontWeight(.semibold).monospacedDigit()
+                                    Menu { actions(item) } label: {
+                                        Image(systemName: "ellipsis").foregroundStyle(Color.muted)
+                                            .frame(width: 22, height: 18).contentShape(Rectangle())
+                                    }
+                                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                                    .help("Edit or delete").accessibilityLabel("Edit or delete \(item.title)")
                                 }.padding(15).background(Color.card, in: RoundedRectangle(cornerRadius: 12))
+                                    .contextMenu { actions(item) }
                             }
                         }
                     }.padding(.bottom, 20)
                 }
             }
         }.padding(.horizontal, 34).padding(.top, 30)
+            .sheet(item: $editing) { draft in
+                EntryEditor(draft: draft) { draft in
+                    guard let entry = stored(draft) else { return }
+                    store.edit(entry, intention: draft.intention, category: draft.category, notes: draft.notes)
+                }
+            }
+            .onChange(of: editingGone) { if editingGone { editing = nil } }
+            .confirmationDialog("Delete this session?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                titleVisibility: .visible, presenting: deleting) { draft in
+                Button("Delete", role: .destructive) { if let entry = stored(draft) { store.delete(entry) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { draft in
+                Text("“\(draft.title)” will be removed from your history. This can’t be undone.")
+            }
     }
 }
 

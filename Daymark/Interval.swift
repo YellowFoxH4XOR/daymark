@@ -26,6 +26,7 @@ final class Interval {
 
     var active: Bool { startedAt != nil && endedAt == nil }
     var paused: Bool { active && runningSince == nil }
+    var countsTowardProgress: Bool { elapsedBeforeRun >= 60 }
     var deadline: Date? { runningSince?.addingTimeInterval(budget - elapsedBeforeRun) }
 
     func elapsed(at date: Date) -> TimeInterval {
@@ -71,12 +72,13 @@ final class Interval {
     }
 
     func finish(at date: Date) {
-        guard active else { return }
+        guard active, let startedAt else { return }
+        // The clock can move back during a session.
         if let deadline, deadline <= date {
-            endedAt = deadline
+            endedAt = max(startedAt, deadline)
             timedOut = true
         } else {
-            endedAt = date
+            endedAt = max(startedAt, date)
         }
         elapsedBeforeRun = elapsed(at: date)
         runningSince = nil

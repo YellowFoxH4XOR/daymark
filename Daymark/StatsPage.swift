@@ -30,10 +30,11 @@ struct FocusStats {
         categories = Dictionary(grouping: recent) { $0.category.isEmpty ? "No category" : $0.category }
             .map { Category(id: $0.key, seconds: $0.value.reduce(0) { $0 + $1.elapsedBeforeRun }) }
             .sorted { ($0.seconds, $1.id) > ($1.seconds, $0.id) }
+        func counts(_ offset: Int) -> Bool { byDay[day(offset)]?.contains(where: \.countsTowardProgress) == true }
         // A day still in progress doesn't break the streak.
-        var offset = byDay[today] == nil ? 1 : 0
+        var offset = counts(0) ? 0 : 1
         let first = offset
-        while byDay[day(offset)] != nil { offset += 1 }
+        while counts(offset) { offset += 1 }
         streak = offset - first
     }
 }

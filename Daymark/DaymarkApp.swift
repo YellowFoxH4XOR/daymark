@@ -9,7 +9,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let store = Self.store else { return }
         HotKeys.shared.apply(store.preferences)
         let clockChanged: @Sendable (Notification) -> Void = { _ in MainActor.assumeIsolated { Self.store?.clockChanged() } }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: clockChanged)
+        let willSleep: @Sendable (Notification) -> Void = { _ in MainActor.assumeIsolated { Self.store?.willSleep() } }
+        let didWake: @Sendable (Notification) -> Void = { _ in MainActor.assumeIsolated { Self.store?.didWake() } }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: willSleep)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: didWake)
         for name in [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main, using: clockChanged)
         }
@@ -157,7 +160,7 @@ struct Workspace: View {
                 case .timer: TimerPage(store: store)
                 case .blocking: BlockingPage(store: store)
                 case .stats: StatsPage()
-                case .history: HistoryPage()
+                case .history: HistoryPage(store: store)
                 case .settings: SettingsPage(store: store)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -20,6 +20,16 @@ struct BlockingPage: View {
                 Label("Strict mode is on, so these settings are locked until your focus ends.", systemImage: "lock.fill")
                     .foregroundStyle(Color.ember)
             }
+            // Outside the form, so access can still be fixed while strict mode locks the settings.
+            ForEach(Browser.allCases.filter { store.enforcer?.problems[$0] != nil }, id: \.self) { browser in
+                HStack {
+                    Label(store.enforcer?.problems[browser] ?? "", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.ember)
+                    Spacer()
+                    Link("Open Automation settings",
+                         destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
+                }
+            }
             Form {
                 Section {
                     Toggle("Block apps", isOn: setting(\.blockApps))
@@ -40,15 +50,6 @@ struct BlockingPage: View {
                         SiteEditor(text: setting(\.allowedSites)).id("allowed")
                     } else {
                         SiteEditor(text: setting(\.blockedSites)).id("blocked")
-                    }
-                    ForEach(Browser.allCases.filter { store.enforcer?.problems[$0] != nil }, id: \.self) { browser in
-                        HStack {
-                            Label(store.enforcer?.problems[browser] ?? "", systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(Color.ember)
-                            Spacer()
-                            Link("Open Automation settings",
-                                 destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
-                        }
                     }
                 } header: { Text("Websites") } footer: {
                     Text("One site per line, such as youtube.com or reddit.com/r/all. Subdomains are included. Works in Safari, Chrome, Arc, Brave, Edge and Vivaldi. macOS asks for permission once per browser. Firefox isn’t supported.")

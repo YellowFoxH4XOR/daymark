@@ -363,6 +363,190 @@ final class DaymarkTests: XCTestCase {
         XCTAssertEqual(try target.mainContext.fetchCount(FetchDescriptor<Interval>()), 2)
     }
 
+    private func scheduledStore(_ db: ModelContainer, strict: Bool, at date: Date) throws -> DayStore {
+        let store = try DayStore(context: db.mainContext, at: date)
+        store.preferences.strict = strict
+        store.preferences.blockApps = true
+        store.preferences.blockedApps = ["com.example.chat"]
+        store.preferences.blockWindows = [BlockWindow()]
+        store.settingsChanged(at: date)
+        store.snooze(at: date + 1)
+        XCTAssertNil(store.policy)
+        return store
+    }
+
+    func testStrictFocusEndsAnEarlierSnooze() throws {
+        let open = try local(1, 9, 30)
+        let strictDB = try database(), relaxedDB = try database()
+        let strict = try scheduledStore(strictDB, strict: true, at: open)
+        strict.primary(at: open + 2)
+        XCTAssertNotNil(strict.policy)
+        XCTAssertNil(strict.snoozedUntil)
+        let relaxed = try scheduledStore(relaxedDB, strict: false, at: open)
+        relaxed.primary(at: open + 2)
+        XCTAssertNil(relaxed.policy)
+        relaxed.preferences.strict = true
+        relaxed.settingsChanged(at: open + 3)
+        XCTAssertNotNil(relaxed.policy)
+    }
+
+    func testSleepPausesFocusOnlyAndNeverOverridesTheUser() throws {
+        let db = try database()
+        let store = try DayStore(context: db.mainContext, at: start)
+        store.preferences.blockApps = true
+        store.preferences.blockedApps = ["com.example.chat"]
+        store.primary(at: start)
+        store.willSleep(at: start + 300)
+        store.clockChanged(at: start + 4000)
+        XCTAssertNotNil(store.policy)
+        store.didWake(at: start + 7200)
+        XCTAssertFalse(store.item.paused)
+        XCTAssertEqual(store.remaining, 1200)
+        XCTAssertEqual(store.item.deadline, start + 8400)
+
+        store.primary(at: start + 7210)
+        store.willSleep(at: start + 7220)
+        store.didWake(at: start + 9000)
+        XCTAssertTrue(store.item.paused)
+        XCTAssertNil(store.policy)
+        store.primary(at: start + 9001)
+
+        // The user reaches the timer before the wake notification does.
+        store.willSleep(at: start + 9010)
+        store.finish(at: start + 9100)
+        XCTAssertTrue(store.item.isBreak)
+        store.didWake(at: start + 9101)
+        XCTAssertFalse(store.item.active)
+
+        store.primary(at: start + 9200)
+        store.willSleep(at: start + 9210)
+        store.didWake(at: start + 9300)
+        XCTAssertEqual(store.item.deadline, start + 9500)
+        store.willSleep(at: start + 9310)
+        store.didWake(at: start + 9600)
+        XCTAssertFalse(store.item.active)
+        XCTAssertFalse(store.item.isBreak)
+    }
+
+    func testExpiredFocusCompletesInsteadOfPausingForSleep() throws {
+        let db = try database()
+        let store = try DayStore(context: db.mainContext, at: start)
+        store.primary(at: start)
+        store.willSleep(at: start + 1500)
+        store.didWake(at: start + 1600)
+        XCTAssertTrue(store.item.isBreak)
+        XCTAssertFalse(store.item.active)
+        XCTAssertEqual(try db.mainContext.fetch(FetchDescriptor<Interval>()).first?.elapsedBeforeRun, 1500)
+    }
+
+    func testQuittingPausesFocusUntilResumedButBreaksRunOn() throws {
+        let db = try database()
+        let store = try DayStore(context: db.mainContext, at: start)
+        store.primary(at: start)
+        store.prepareToQuit(at: start + 60)
+        let context = ModelContext(db)
+        let restored = try DayStore(context: context, at: start + 7200)
+        XCTAssertTrue(restored.item.paused)
+        XCTAssertEqual(restored.remaining, 1440)
+        restored.didWake(at: start + 7201)
+        XCTAssertTrue(restored.item.paused)
+        restored.primary(at: start + 7210)
+        restored.finish(at: start + 7270)
+        restored.primary(at: start + 7300)
+        restored.prepareToQuit(at: start + 7310)
+        let later = try DayStore(context: ModelContext(db), at: start + 9000)
+        XCTAssertFalse(later.item.active)
+        XCTAssertFalse(later.item.isBreak)
+    }
+
+    func testBackupAcceptsSessionsFinishedAfterTheClockMovedBack() throws {
+        let source = try database()
+        let store = try DayStore(context: source.mainContext, at: start)
+        store.primary(at: start)
+        store.finish(at: start - 3000)
+        let saved = try XCTUnwrap(source.mainContext.fetch(FetchDescriptor<Interval>()).first)
+        XCTAssertEqual(saved.endedAt, start)
+        // Written by a version that stored the earlier end.
+        saved.endedAt = start - 3000
+        let target = try database()
+        let other = try DayStore(context: target.mainContext, at: start)
+        XCTAssertEqual(try other.restore(try store.backup()).added, 1)
+        let old = Data(#"{"version":1,"sessions":[{"isBreak":false,"intention":"","category":"","notes":"","planned":1500,"elapsed":60,"startedAt":900,"endedAt":100,"timedOut":false}]}"#.utf8)
+        XCTAssertEqual(try other.restore(old).added, 1)
+        for item in try target.mainContext.fetch(FetchDescriptor<Interval>()) { XCTAssertEqual(item.endedAt, item.startedAt) }
+    }
+
+    func testVeryShortSessionsEarnNoLongBreakOrStreak() throws {
+        let db = try database()
+        let store = try DayStore(context: db.mainContext, at: try local(1, 9))
+        func focus(at date: Date, seconds: Double) {
+            store.selectBreak(false, at: date)
+            store.primary(at: date)
+            store.finish(at: date + seconds)
+        }
+        for minute in 0..<4 { focus(at: try local(1, 9, minute), seconds: 1) }
+        XCTAssertFalse(store.longBreak)
+        for minute in 0..<4 { focus(at: try local(1, 10, minute * 2), seconds: 60) }
+        XCTAssertTrue(store.longBreak)
+        store.primary(at: try local(1, 11))
+        store.finish(at: try local(1, 11, 10))
+        focus(at: try local(1, 12), seconds: 1)
+        XCTAssertFalse(store.longBreak)
+
+        let brief = Interval(isBreak: false, minutes: 25)
+        brief.elapsedBeforeRun = 1
+        brief.endedAt = start
+        let stats = FocusStats([brief], days: 7, now: start)
+        XCTAssertEqual(stats.streak, 0)
+        XCTAssertEqual(stats.sessions, 1)
+    }
+
+    func testDeletingASessionUpdatesTheLongBreakButKeepsAChosenLength() throws {
+        let db = try database()
+        let store = try DayStore(context: db.mainContext, at: try local(1, 9))
+        var entries: [Interval] = []
+        for hour in 9..<13 {
+            let date = try local(1, hour)
+            store.selectBreak(false, at: date)
+            store.primary(at: date)
+            entries.append(store.item)
+            store.finish(at: date + 60)
+        }
+        XCTAssertEqual(store.remaining, 900)
+        store.delete(entries[3], at: try local(1, 13))
+        XCTAssertFalse(store.longBreak)
+        XCTAssertEqual(store.remaining, 300)
+        store.setRemaining(8, of: store.item, at: try local(1, 13))
+        store.delete(entries[2], at: try local(1, 13))
+        XCTAssertEqual(store.remaining, 480)
+    }
+
+    func testSitePathsIgnoreCaseButKeepSegments() {
+        let rules = SiteRules("reddit.com/r/All", allowOnly: false)
+        XCTAssertTrue(rules.blocks("https://www.reddit.com/r/all/top"))
+        XCTAssertTrue(rules.blocks("https://reddit.com/R/ALL"))
+        XCTAssertFalse(rules.blocks("https://reddit.com/r/allotment"))
+    }
+
+    func testHistoryEditsAndDeletesOnlyFinishedSessions() throws {
+        let db = try database()
+        let store = try DayStore(context: db.mainContext, at: start)
+        store.primary(at: start)
+        let entry = store.item
+        store.edit(entry, intention: "No", category: "No", notes: "No")
+        store.delete(entry)
+        XCTAssertEqual(entry.intention, "")
+        XCTAssertTrue(store.item.active)
+        store.finish(at: start + 90)
+        store.edit(entry, intention: "Write", category: "Work", notes: "Draft")
+        let check = ModelContext(db)
+        let saved = try XCTUnwrap(check.fetch(FetchDescriptor<Interval>()).first)
+        XCTAssertEqual([saved.intention, saved.category, saved.notes], ["Write", "Work", "Draft"])
+        XCTAssertEqual(saved.elapsedBeforeRun, 90)
+        store.delete(entry)
+        XCTAssertEqual(try ModelContext(db).fetchCount(FetchDescriptor<Interval>()), 0)
+    }
+
     func testShortcutsRefuseCombinationsThatWouldBreakTyping() throws {
         XCTAssertEqual(HotKey(Preferences().toggleHotKey)?.label, "⌃⌥⌘P")
         XCTAssertNil(HotKey(code: 8, flags: .command, characters: "c"))

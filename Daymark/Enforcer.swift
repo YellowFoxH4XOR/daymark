@@ -13,7 +13,7 @@ struct SiteRules: Equatable {
             for prefix in ["*.", "www."] where host.hasPrefix(prefix) { host.removeFirst(prefix.count) }
             guard host == "localhost" || (host.contains(".") && !host.hasPrefix(".") && !host.hasSuffix(".")) else { return nil }
             self.host = host
-            var path = parts.path
+            var path = parts.path.lowercased()
             while path.hasSuffix("/") { path.removeLast() }
             self.path = path
         }
@@ -41,7 +41,8 @@ struct SiteRules: Equatable {
         guard !rules.isEmpty, let parts = URLComponents(string: address),
               ["http", "https"].contains(parts.scheme?.lowercased()),
               let host = parts.encodedHost?.lowercased() else { return false }
-        return rules.contains { $0.matches(host: host, path: parts.path) } != allowOnly
+        let path = parts.path.lowercased()
+        return rules.contains { $0.matches(host: host, path: path) } != allowOnly
     }
 }
 
@@ -155,6 +156,7 @@ final class Enforcer {
     func apply(_ next: BlockPolicy?) {
         guard next != policy else { return }
         policy = next
+        problems = problems.filter { next?.sites != nil && next?.apps.contains($0.key.rawValue) == false }
         guard let next else {
             timer?.invalidate()
             timer = nil
@@ -170,6 +172,7 @@ final class Enforcer {
             }
             let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.recheckProblems()
                     if let app = NSWorkspace.shared.frontmostApplication { self?.check(app) }
                 }
             }
@@ -181,6 +184,15 @@ final class Enforcer {
             if next.apps.contains(app.bundleIdentifier ?? "") {
                 if app.isActive { check(app) } else { app.hide() }
             } else { scan(app) }
+        }
+    }
+
+    /// Clears a warning once its browser quits or access is granted, even while that browser stays in the background.
+    private func recheckProblems() {
+        for browser in problems.keys {
+            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: browser.rawValue).first {
+                scan(app)
+            } else { problems[browser] = nil }
         }
     }
 
@@ -200,12 +212,12 @@ final class Enforcer {
             defer { scanning.remove(browser) }
             do {
                 let blocked = Set(try await browser.openAddresses().filter(rules.blocks))
-                problems[browser] = nil
+                if problems[browser] != nil { problems[browser] = nil }
                 // Focus may have ended while the browser was answering.
                 guard !blocked.isEmpty, policy?.sites == rules else { return }
                 try await browser.redirect(blocked, to: page)
             } catch {
-                guard !app.isTerminated else { return }
+                guard !app.isTerminated, let policy, policy.sites != nil, !policy.apps.contains(browser.rawValue) else { return }
                 problems[browser] = error.localizedDescription.contains("-1743")
                     ? "Daymark isn’t allowed to control \(browser.name)."
                     : "\(browser.name) didn’t respond to the last check."

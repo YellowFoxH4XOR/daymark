@@ -95,20 +95,55 @@ struct TimerPage: View {
 
 struct BlockingStatus: View {
     let store: DayStore
+    var compact = false
+
+    private var failing: [String] {
+        guard store.policy?.sites != nil, let problems = store.enforcer?.problems else { return [] }
+        return Browser.allCases.filter { problems[$0] != nil }.map(\.name)
+    }
 
     var body: some View {
+        let failing = self.failing
         if let until = store.snoozedUntil {
             Label("Blocking resumes at \(until.formatted(date: .omitted, time: .shortened))", systemImage: "hand.raised.slash")
                 .foregroundStyle(.secondary)
         } else if store.policy != nil {
-            HStack(spacing: 12) {
-                Label(store.scheduled && !store.focusing ? "Blocking on schedule" : "Blocking on", systemImage: "hand.raised.fill")
-                    .fontWeight(.medium)
-                if !store.strictActive {
-                    Button("Snooze 3 min") { store.snooze() }.buttonStyle(.link)
+            if failing.isEmpty {
+                HStack(spacing: 12) {
+                    Label(store.scheduled && !store.focusing ? "Blocking on schedule" : "Blocking on", systemImage: "hand.raised.fill")
+                        .fontWeight(.medium)
+                    snooze
+                }
+            } else if compact {
+                VStack(spacing: 8) {
+                    warning(failing.formatted()).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 12) {
+                        OpenPageButton(store: store, page: .blocking, title: "Open Blocking").buttonStyle(.link)
+                        snooze
+                    }
+                }
+            } else {
+                HStack(spacing: 12) {
+                    ViewThatFits(in: .horizontal) {
+                        warning(failing.formatted())
+                        warning("\(failing.count) browsers")
+                    }.lineLimit(1).help(failing.formatted())
+                    OpenPageButton(store: store, page: .blocking, title: "Fix").buttonStyle(.link)
+                    snooze
                 }
             }
         }
+    }
+
+    @ViewBuilder private var snooze: some View {
+        if !store.strictActive {
+            Button("Snooze 3 min") { store.snooze() }.buttonStyle(.link)
+        }
+    }
+
+    private func warning(_ browsers: String) -> some View {
+        Label("Websites aren’t blocked in \(browsers)", systemImage: "exclamationmark.triangle.fill")
+            .fontWeight(.medium).foregroundStyle(Color.ember)
     }
 }
 
@@ -286,7 +321,7 @@ struct MenuPanel: View {
                 AdjustButton(store: store, amount: 5)
             }
             TimerActions(store: store, compact: true)
-            BlockingStatus(store: store)
+            BlockingStatus(store: store, compact: true)
             Divider()
             HStack {
                 OpenPageButton(store: store, page: .timer, title: "Open Daymark")

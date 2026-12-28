@@ -23,7 +23,7 @@ struct Backup: Codable {
             planned = item.budget
             elapsed = item.elapsedBeforeRun
             self.startedAt = startedAt
-            self.endedAt = endedAt
+            self.endedAt = max(startedAt, endedAt)
             timedOut = item.timedOut
         }
 
@@ -35,12 +35,13 @@ struct Backup: Codable {
             item.budget = planned
             item.elapsedBeforeRun = elapsed
             item.startedAt = startedAt
-            item.endedAt = endedAt
+            // Older files can hold an end before the start.
+            item.endedAt = max(startedAt, endedAt)
             item.timedOut = timedOut
             return item
         }
 
-        var plausible: Bool { elapsed >= 0 && planned >= elapsed && endedAt >= startedAt }
+        var plausible: Bool { elapsed >= 0 && planned >= elapsed }
     }
 
     let version: Int

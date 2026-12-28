@@ -57,6 +57,8 @@ final class DayStore {
     private(set) var longBreak = false
     /// When strict mode will allow an early exit. The permission lapses after `exitWindow`.
     private(set) var exitAt: Date?
+    /// Whether sleep, not the user, paused the current focus session.
+    private var sleepPaused = false
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var scheduleTimer: Timer?
 
@@ -107,7 +109,7 @@ final class DayStore {
 
     // MARK: Blocking
 
-    var focusing: Bool { item.active && !item.isBreak && (!item.paused || preferences.strict) }
+    var focusing: Bool { item.active && !item.isBreak && (!item.paused || sleepPaused || preferences.strict) }
 
     private func currentPolicy() -> BlockPolicy? {
         let onBreak = item.active && item.isBreak && !item.paused
@@ -125,6 +127,7 @@ final class DayStore {
     private func syncBlocking(at date: Date) {
         let windows = preferences.blockWindows
         scheduled = windows.contains { $0.contains(date) }
+        if strictActive { snoozedUntil = nil }
         policy = currentPolicy()
         guard let enforcer else { return }
         enforcer.apply(policy)
@@ -143,10 +146,38 @@ final class DayStore {
         }
     }
 
-    /// Call after waking or when the clock or time zone moves, since timers may have missed a change.
+    /// Call when the clock or time zone moves, since timers may have missed a change.
     func clockChanged(at date: Date = .now) {
         refresh(at: date)
         syncBlocking(at: date)
+    }
+
+    /// Focus time stops while the Mac sleeps. Blocking stays as it was.
+    func willSleep(at date: Date = .now) {
+        if pauseFocus(at: date) { sleepPaused = true }
+    }
+
+    func didWake(at date: Date = .now) {
+        if sleepPaused {
+            sleepPaused = false
+            if item.paused {
+                item.togglePause(at: date)
+                save()
+            }
+        }
+        refresh(at: date)
+        schedule(at: date)
+    }
+
+    /// Returns whether a running focus session was paused.
+    private func pauseFocus(at date: Date) -> Bool {
+        guard !refresh(at: date), !item.isBreak, item.deadline != nil else { return false }
+        item.togglePause(at: date)
+        save()
+        // A failed save may or may not undo the pause in memory.
+        guard item.paused else { return false }
+        alerts?.cancel()
+        return true
     }
 
     private func setFocusShortcut(_ on: Bool) {
@@ -167,10 +198,13 @@ final class DayStore {
         startTicking()
     }
 
-    /// Timing survives in the database, but nothing enforces focus once the app is gone.
-    func prepareToQuit() {
+    /// Pauses a running focus session, since nothing enforces it once the app is gone. Breaks keep counting.
+    func prepareToQuit(at date: Date = .now) {
+        // Completing an expired session clears this, but its "off" shortcut wouldn't run before the app exits.
+        let shortcutActive = preferences.focusShortcutActive
+        _ = pauseFocus(at: date)
         enforcer?.apply(nil)
-        guard preferences.focusShortcutActive else { save(); return }
+        guard shortcutActive else { save(); return }
         preferences.focusShortcutActive = false
         save()
         guard !preferences.focusOffShortcut.isEmpty else { return }
@@ -213,7 +247,7 @@ final class DayStore {
         longBreak = false
         guard isBreak else { return preferences.focusMinutes }
         if preferences.longBreakEvery > 0 {
-            let today = finishedToday(at: date)
+            let today = finishedToday(at: date).filter { $0.isBreak || $0.countsTowardProgress }
             longBreak = today.first?.isBreak == false && today.count { !$0.isBreak } % preferences.longBreakEvery == 0
         }
         return longBreak ? preferences.longBreakMinutes : preferences.breakMinutes
@@ -223,6 +257,26 @@ final class DayStore {
         guard save() else { return }
         if resetDuration && !item.active { item.budget = Double(defaultMinutes(isBreak: item.isBreak, at: date) * 60) }
         schedule(at: date)
+    }
+
+    // MARK: History
+
+    func delete(_ entry: Interval, at date: Date = .now) {
+        guard entry.endedAt != nil else { return }
+        context.delete(entry)
+        guard save(), !item.active, item.isBreak else { return }
+        // Only replaces the length when the kind of break changes, so one set on the dial stays.
+        let wasLong = longBreak
+        let minutes = defaultMinutes(isBreak: true, at: date)
+        if longBreak != wasLong { item.budget = Double(minutes * 60) }
+    }
+
+    func edit(_ entry: Interval, intention: String, category: String, notes: String) {
+        guard entry.endedAt != nil else { return }
+        entry.intention = intention
+        entry.category = category
+        entry.notes = notes
+        save()
     }
 
     // MARK: Backup
@@ -295,7 +349,10 @@ final class DayStore {
         message = nil
         if item.active {
             item.togglePause(at: date)
-            if save() { schedule(at: date) }
+            if save() {
+                sleepPaused = false
+                schedule(at: date)
+            }
         } else {
             let draft = item
             draft.begin(at: date)
@@ -361,7 +418,7 @@ final class DayStore {
         if goal > 0, today.contains(where: { $0 === done }), total >= goal, total - done.elapsedBeforeRun < goal {
             message = "Daily goal reached · \(durationText(total)) today"
         }
-        guard let calendar, preferences.showCalendar, !preferences.logCalendar.isEmpty, done.elapsedBeforeRun >= 60 else { return }
+        guard let calendar, preferences.showCalendar, !preferences.logCalendar.isEmpty, done.countsTowardProgress else { return }
         do { try calendar.add(done, to: preferences.logCalendar) }
         catch { errorMessage = "The session is saved in Daymark, but not in your calendar. \(error.localizedDescription)" }
     }
@@ -380,6 +437,7 @@ final class DayStore {
         stopTicking()
         exitAt = nil
         snoozedUntil = nil
+        sleepPaused = false
         item = Interval(isBreak: isBreak, minutes: defaultMinutes(isBreak: isBreak, at: date))
         syncBlocking(at: date)
     }
